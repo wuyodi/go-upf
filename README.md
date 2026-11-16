@@ -1,4 +1,7 @@
 # go-upf
+
+See [PFCP peer authorization](docs/pfcp-peer-authorization.md) for association
+source restrictions and configuring trusted standby peers.
 ### The specific version
 **Note:** Please make sure to check your UPF version and use a compatible gtp5g version according to the table below.
 

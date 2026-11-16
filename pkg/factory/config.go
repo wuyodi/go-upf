@@ -30,6 +30,11 @@ type Pfcp struct {
 	NodeID         string        `yaml:"nodeID"         valid:"required,host"`
 	RetransTimeout time.Duration `yaml:"retransTimeout" valid:"required"`
 	MaxRetrans     uint8         `yaml:"maxRetrans"     valid:"optional"`
+	// Local authorization policy supplementing N4 protection required by
+	// TS 33.501 V17.14.0 clause 9.9. Keys are Node IDs, values are permitted
+	// source IP addresses (with a zone for scoped IPv6). An empty map uses
+	// the first association's source until it is released.
+	TrustedPeers map[string][]string `yaml:"trustedPeers" valid:"-"`
 }
 
 type Gtpu struct {
