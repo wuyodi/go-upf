@@ -25,10 +25,13 @@ type Config struct {
 }
 
 type Pfcp struct {
-	Addr           string        `yaml:"addr"           valid:"required,host"`
-	NodeID         string        `yaml:"nodeID"         valid:"required,host"`
-	RetransTimeout time.Duration `yaml:"retransTimeout" valid:"required"`
-	MaxRetrans     uint8         `yaml:"maxRetrans"     valid:"optional"`
+	SMFSets               map[string]map[string]string `yaml:"smfSets,omitempty" valid:"-"`
+	TakeoverEnterpriseID  uint16                       `yaml:"takeoverEnterpriseId,omitempty" valid:"-"`
+	StrictFTEIDAllocation bool                         `yaml:"strictFTEIDAllocation" valid:"optional"`
+	Addr                  string                       `yaml:"addr"           valid:"required,host"`
+	NodeID                string                       `yaml:"nodeID"         valid:"required,host"`
+	RetransTimeout        time.Duration                `yaml:"retransTimeout" valid:"required"`
+	MaxRetrans            uint8                        `yaml:"maxRetrans"     valid:"optional"`
 }
 
 type Gtpu struct {
@@ -45,12 +48,14 @@ type IfInfo struct {
 }
 
 type DnnList struct {
-	Dnn             string `yaml:"dnn"             valid:"required"`
-	Cidr            string `yaml:"cidr"            valid:"required,cidr"`
-	NatIfName       string `yaml:"natifname"       valid:"optional"`
-	NatIfCIDR       string `yaml:"natIfCIDR"       valid:"optional,cidr"`
-	IPForwardEnable bool   `yaml:"ipForwardEnable" valid:"optional"`
-	TCPMss          uint16 `yaml:"tcpMss"          valid:"optional"`
+	Dnn                string `yaml:"dnn"             valid:"required"`
+	Cidr               string `yaml:"cidr"            valid:"required,cidr"`
+	UEIPv4PoolIdentity string `yaml:"ueIPv4PoolIdentity,omitempty" valid:"-"`
+	UEIPv4Pool         string `yaml:"ueIPv4Pool,omitempty" valid:"optional,cidr"`
+	NatIfName          string `yaml:"natifname"       valid:"optional"`
+	NatIfCIDR          string `yaml:"natIfCIDR"       valid:"optional,cidr"`
+	IPForwardEnable    bool   `yaml:"ipForwardEnable" valid:"optional"`
+	TCPMss             uint16 `yaml:"tcpMss"          valid:"optional"`
 }
 
 type Logger struct {
