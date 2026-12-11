@@ -2,98 +2,120 @@ package pfcp
 
 import (
 	"net"
+	"net/netip"
 
+	"github.com/sirupsen/logrus"
 	"github.com/wmnsk/go-pfcp/ie"
-	"github.com/wmnsk/go-pfcp/message"
 )
 
-func (s *PfcpServer) handleAssociationSetupRequest(
-	req *message.AssociationSetupRequest,
-	addr net.Addr,
-) {
-	s.log.Infoln("handleAssociationSetupRequest")
-
-	// 1. Validate NodeID IE (Mandatory)
-	if req.NodeID == nil {
-		s.log.Errorf("Association Setup failed: mandatory IE missing: NodeID")
-		return
-	}
-
-	// 2. Validate NodeID IE can be parsed correctly
-	rnodeid, err := req.NodeID.NodeID()
-	if err != nil {
-		s.log.Errorf("Association Setup failed: mandatory IE incorrect: NodeID parse error: %v", err)
-		return
-	}
-
-	// 3. Validate NodeID is not empty
-	if rnodeid == "" {
-		s.log.Errorf("Association Setup failed: mandatory IE incorrect: NodeID is empty")
-		return
-	}
-
-	// 4. Validate RecoveryTimeStamp IE (Mandatory)
-	if req.RecoveryTimeStamp == nil {
-		s.log.Errorf("Association Setup failed: mandatory IE missing: RecoveryTimeStamp")
-		return
-	}
-
-	// 5. Validate RecoveryTimeStamp can be parsed
-	_, err = req.RecoveryTimeStamp.RecoveryTimeStamp()
-	if err != nil {
-		s.log.Errorf("Association Setup failed: mandatory IE incorrect: RecoveryTimeStamp parse error: %v", err)
-		return
-	}
-
-	// deleting the existing PFCP association and associated PFCP sessions,
-	// if a PFCP association was already established for the Node ID
-	// received in the request, regardless of the Recovery Timestamp
-	// received in the request.
-	if node, ok := s.rnodes[rnodeid]; ok {
-		s.log.Infof("delete node: %#+v\n", node)
-		node.Reset()
-		delete(s.rnodes, rnodeid)
-	}
-	node := s.NewNode(rnodeid, addr, s.driver)
-	s.rnodes[rnodeid] = node
-
-	rsp := message.NewAssociationSetupResponse(
-		req.Header.SequenceNumber,
-		newIeNodeID(s.nodeID),
-		ie.NewCause(ie.CauseRequestAccepted),
-		ie.NewRecoveryTimeStamp(s.recoveryTime),
-		// TODO:
-		// ie.NewUPFunctionFeatures(),
-	)
-
-	err = s.sendRspTo(rsp, addr)
-	if err != nil {
-		s.log.Errorln(err)
-		return
-	}
+// PFCPAssociation stores remote PFCP peer state and the Local SEIDs
+// established through that association. Kernel-applied rule state remains owned by Session.
+type PFCPAssociation struct {
+	PeerNodeID         string
+	smfSet             string
+	peerAddr           net.Addr
+	reportAlternatives []reportAlternative
+	sessionIDs         map[uint64]struct{} // key: Local SEID
+	log                *logrus.Entry
 }
 
-func (s *PfcpServer) handleAssociationUpdateRequest(
-	req *message.AssociationUpdateRequest,
-	addr net.Addr,
-) {
-	s.log.Infoln("handleAssociationUpdateRequest not supported")
+type reportAlternative struct {
+	address   netip.Addr
+	preferred bool
 }
 
-func (s *PfcpServer) handleAssociationReleaseRequest(
-	req *message.AssociationReleaseRequest,
-	addr net.Addr,
-) {
-	s.log.Infoln("handleAssociationReleaseRequest not supported")
-}
-
-func newIeNodeID(nodeID string) *ie.IE {
-	ip := net.ParseIP(nodeID)
-	if ip != nil {
-		if ip.To4() != nil {
-			return ie.NewNodeID(nodeID, "", "")
+func (n *PFCPAssociation) updateReportAlternatives(fields []*ie.IE) {
+	if n.smfSet == "" || len(fields) == 0 {
+		return
+	}
+	// TS 29.244 R17 §8.2.129: PPE is bit 3 of the Alternative SMF IP Address IE's first payload octet.
+	const preferredPFCPFlag = 1 << 2
+	var alternatives []reportAlternative
+	for _, field := range fields {
+		if field == nil {
+			continue
 		}
-		return ie.NewNodeID("", nodeID, "")
+		address, err := field.AlternativeSMFIPAddress()
+		if err != nil {
+			continue
+		}
+		for _, ip := range []net.IP{address.IPv4Address, address.IPv6Address} {
+			parsed, _ := netip.AddrFromSlice(ip)
+			parsed = parsed.Unmap()
+			if parsed.IsValid() && !parsed.IsUnspecified() &&
+				!parsed.IsMulticast() && !ip.Equal(net.IPv4bcast) {
+				alternatives = append(alternatives, reportAlternative{parsed, address.Flags&preferredPFCPFlag != 0})
+			}
+		}
 	}
-	return ie.NewNodeID("", "", nodeID)
+	if len(alternatives) != 0 {
+		n.reportAlternatives = alternatives
+	}
+}
+
+// MPAS retains one association per SMF Node ID. An advertised PFCP entity
+// can share that association, but it cannot override another peer's identity.
+func (n *LocalNode) sessionAssociationAt(addr net.Addr) *PFCPAssociation {
+	for _, association := range n.associations {
+		if association.matchesPeer(addr) {
+			return association
+		}
+	}
+	peer, ok := addr.(*net.UDPAddr)
+	if !ok || peer == nil || !n.smfSetReportFailover {
+		return nil
+	}
+	ip := peer.AddrPort().Addr().Unmap().WithZone("")
+	for _, members := range n.smfSets {
+		for _, configured := range members {
+			if configured == ip.String() {
+				return nil // a configured SMF must establish its own association
+			}
+		}
+	}
+	var match *PFCPAssociation
+	for _, association := range n.associations {
+		for _, alternative := range association.reportAlternatives {
+			if alternative.address != ip {
+				continue
+			}
+			if ip.Is6() && ip.IsLinkLocalUnicast() {
+				bound, ok := association.peerAddr.(*net.UDPAddr)
+				if !ok || peer.Zone == "" || bound.Zone != peer.Zone {
+					continue
+				}
+			}
+			if match != nil && match != association {
+				return nil // ambiguous advertisements cannot identify a peer
+			}
+			match = association
+			break
+		}
+	}
+	return match
+}
+
+func newPFCPAssociation(
+	peerNodeID string,
+	peerAddr net.Addr,
+	log *logrus.Entry,
+) *PFCPAssociation {
+	return &PFCPAssociation{
+		PeerNodeID: peerNodeID,
+		peerAddr:   peerAddr,
+		sessionIDs: make(map[uint64]struct{}),
+		log:        log,
+	}
+}
+
+func (n *PFCPAssociation) matchesPeer(addr net.Addr) bool {
+	if n == nil {
+		return false
+	}
+	peer, ok := addr.(*net.UDPAddr)
+	if !ok || peer == nil || len(peer.IP) == 0 {
+		return false
+	}
+	bound, ok := n.peerAddr.(*net.UDPAddr)
+	return ok && bound != nil && len(bound.IP) != 0 && bound.IP.Equal(peer.IP) && bound.Zone == peer.Zone
 }

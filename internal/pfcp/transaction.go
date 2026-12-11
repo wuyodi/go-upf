@@ -29,6 +29,7 @@ type TxTransaction struct {
 type RxTransaction struct {
 	server  *PfcpServer
 	raddr   net.Addr
+	source  replySource
 	seq     uint32
 	id      string
 	timeout time.Duration
@@ -90,6 +91,11 @@ func (tx *TxTransaction) recv(rsp message.Message) message.Message {
 
 func (tx *TxTransaction) handleTimeout() {
 	if tx.retransCount < tx.maxRetrans {
+		if req, ok := tx.req.(*sessionReportRequest); ok && tx.server.dispatcher.retryUsageReportAtCurrentController(req) {
+			delete(tx.server.txTrans, tx.id)
+			return
+		}
+		// TS 29.244 R17 §6.4: An in-transaction retransmission keeps the original bytes and destination.
 		// Start tx retransmission timer
 		tx.retransCount++
 		tx.log.Debugf("timeout, retransCount(%d)", tx.retransCount)
@@ -101,9 +107,9 @@ func (tx *TxTransaction) handleTimeout() {
 	} else {
 		tx.log.Debugf("max retransmission reached - delete txtr")
 		delete(tx.server.txTrans, tx.id)
-		err := tx.server.txtoDispacher(tx.req, tx.raddr)
+		err := tx.server.dispatcher.HandleRequestTimeout(tx.req, tx.raddr)
 		if err != nil {
-			tx.log.Errorf("txtoDispacher: %v", err)
+			tx.log.Errorf("HandleRequestTimeout: %v", err)
 		}
 	}
 }
@@ -119,16 +125,19 @@ func (tx *TxTransaction) startTimer() *time.Timer {
 	return t
 }
 
-func NewRxTransaction(
+func newRxTransaction(
 	server *PfcpServer,
+	id string,
 	raddr net.Addr,
 	seq uint32,
+	source replySource,
 ) *RxTransaction {
 	rx := &RxTransaction{
 		server:  server,
 		raddr:   raddr,
+		source:  source,
 		seq:     seq,
-		id:      fmt.Sprintf("%s-%d", raddr, seq),
+		id:      id,
 		timeout: server.cfg.Pfcp.RetransTimeout * time.Duration(server.cfg.Pfcp.MaxRetrans+1),
 	}
 	rx.log = server.log.WithField(logger_util.FieldPFCPRxTransaction, rx.id)
@@ -147,33 +156,20 @@ func (rx *RxTransaction) send(rsp message.Message) error {
 	}
 
 	rx.msgBuf = b
-	_, err = rx.server.conn.WriteTo(b, rx.raddr)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return rx.source.writeResponse(rx.server.conn, b, rx.raddr)
 }
 
-// True  - need to handle this req
-// False - req already handled
-func (rx *RxTransaction) recv(req message.Message, rxTrFound bool) (bool, error) {
-	rx.log.Debugf("recv req - rxTrFound(%v)", rxTrFound)
-	if !rxTrFound {
-		return true, nil
-	}
-
+func (rx *RxTransaction) retransmit() error {
 	if len(rx.msgBuf) == 0 {
 		rx.log.Warnf("recv req: no rsp to retransmit")
-		return false, nil
+		return nil
 	}
 
 	rx.log.Debugf("recv req: retransmit rsp")
-	_, err := rx.server.conn.WriteTo(rx.msgBuf, rx.raddr)
-	if err != nil {
-		return false, errors.Wrapf(err, "rxtr[%s] recv", rx.id)
+	if err := rx.source.writeResponse(rx.server.conn, rx.msgBuf, rx.raddr); err != nil {
+		return errors.Wrapf(err, "rxtr[%s] retransmit", rx.id)
 	}
-	return false, nil
+	return nil
 }
 
 func (rx *RxTransaction) handleTimeout() {
