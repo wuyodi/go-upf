@@ -24,7 +24,7 @@ func (d *Dispatcher) ownsSession(sess *Session, addr net.Addr) bool {
 
 func (d *Dispatcher) ownsAssociation(association *PFCPAssociation, addr net.Addr) bool {
 	return association != nil && d.node.associations[association.PeerNodeID] == association &&
-		(association.matchesPeer(addr) || d.node.sessionAssociationAt(addr) == association)
+		association.matchesPeer(addr)
 }
 
 func (d *Dispatcher) handleSessionEstablishmentRequest(
@@ -186,7 +186,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		}
 		return
 	}
-	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, req.NodeID != nil && req.CPFSEID != nil, control)
+	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, req.CPFSEID != nil, control, addr)
 	if !allowed {
 		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
 		return
@@ -285,6 +285,8 @@ func (d *Dispatcher) replaySessionDeletion(
 	generation, valid := d.requestGeneration(deletion.association, req.IEs)
 	if !valid || (d.node.takeoverEnterpriseID != 0 && deletion.association.smfSet != "" &&
 		generation != deletion.ownershipGeneration) {
+		d.log.Warnf("Generation check rejected replayed PFCP deletion: UP SEID %#x, request generation %d, "+
+			"recorded generation %d, remote %v", req.SEID(), generation, deletion.ownershipGeneration, addr)
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
@@ -323,6 +325,8 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 	control := sessionControl{association: sess.association, address: sess.controlAddress, seid: sess.RemoteID}
 	generation, valid := d.requestGeneration(sess.association, req.IEs)
 	if !valid {
+		sess.log.Warnf("Generation check rejected PFCP deletion: malformed generation IE: UP SEID %#x, "+
+			"CP SEID %#x, current generation %d, remote %v", sess.LocalID, sess.RemoteID, sess.ownershipGeneration, addr)
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
@@ -345,7 +349,7 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
-	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, nodeID != nil && cpFSEID != nil, control)
+	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, cpFSEID != nil, control, addr)
 	if !allowed {
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
@@ -420,10 +424,6 @@ func (d *Dispatcher) handleSessionReportResponse(
 
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
-		if bound.attempts != nil {
-			d.handleFailoverReportResponse(bound, rsp, addr)
-			return
-		}
 		current, err := d.node.Session(bound.session.LocalID)
 		if err != nil || current != bound.session || current.controlVersion != bound.controlVersion {
 			return // The reporting session or controller has changed.

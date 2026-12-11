@@ -93,33 +93,24 @@ func (c *Config) UEIPv4Pools() (map[string]netip.Prefix, error) {
 }
 
 func (p *Pfcp) validateSMFSets() error {
-	if p.SMFSetReportFailover && len(p.SMFSets) == 0 {
-		return errors.New("pfcp.smfSetReportFailover requires configured SMF Sets")
-	}
 	if p.TakeoverEnterpriseID == 10415 || (p.TakeoverEnterpriseID != 0 && len(p.SMFSets) == 0) {
 		return errors.New("pfcp.takeoverEnterpriseId requires a non-3GPP enterprise ID and configured SMF Sets")
 	}
-	peers := make(map[string]bool)
 	addresses := make(map[netip.Addr]bool)
 	for set, members := range p.SMFSets {
 		if set != strings.ToLower(set) || !strings.Contains(set, ".") ||
-			strings.HasSuffix(set, ".") || !govalidator.IsDNSName(set) || len(members) == 0 {
+			strings.HasSuffix(set, ".") || !govalidator.IsDNSName(set) || len(members) != 1 {
 			return errors.Errorf("pfcp.smfSets: invalid SMF Set %q", set)
 		}
-		for nodeID, address := range members {
-			ip, err := netip.ParseAddr(address)
-			if nodeID == "" || err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() {
-				return errors.Errorf("pfcp.smfSets: invalid member %q at %q in %q", nodeID, address, set)
-			}
-			if peers[nodeID] {
-				return errors.Errorf("pfcp.smfSets: Node ID %q belongs to multiple sets", nodeID)
-			}
-			if addresses[ip] {
-				return errors.Errorf("pfcp.smfSets: address %s belongs to multiple Node IDs", ip)
-			}
-			peers[nodeID] = true
-			addresses[ip] = true
+		ip, err := netip.ParseAddr(members[set])
+		if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() ||
+			ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			return errors.Errorf("pfcp.smfSets: %q requires a shared IPv4 VIP keyed by its Set ID", set)
 		}
+		if addresses[ip] {
+			return errors.Errorf("pfcp.smfSets: address %s belongs to multiple Node IDs", ip)
+		}
+		addresses[ip] = true
 	}
 	return nil
 }

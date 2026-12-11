@@ -67,7 +67,6 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 	localNode := NewLocalNode(cfg.Pfcp.NodeID, time.Now(), driver, log)
 	localNode.smfSets = cfg.Pfcp.SMFSets
 	localNode.takeoverEnterpriseID = cfg.Pfcp.TakeoverEnterpriseID
-	localNode.smfSetReportFailover = cfg.Pfcp.SMFSetReportFailover
 	localNode.fteids = newFTEIDAllocator(cfg)
 	if pools, err := cfg.UEIPv4Pools(); err == nil {
 		localNode.ueIPv4Pools = make(map[string]*ueIPv4Pool, len(pools))
@@ -223,7 +222,6 @@ func (s *PfcpServer) listenUDP() (*net.UDPConn, error) {
 		conn.Close()
 		return nil, err
 	}
-	s.dispatcher.node.pfcpIPv4Only = network == "udp4"
 	return conn, nil
 }
 

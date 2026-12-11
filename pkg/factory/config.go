@@ -27,7 +27,6 @@ type Config struct {
 type Pfcp struct {
 	SMFSets               map[string]map[string]string `yaml:"smfSets,omitempty" valid:"-"`
 	TakeoverEnterpriseID  uint16                       `yaml:"takeoverEnterpriseId,omitempty" valid:"-"`
-	SMFSetReportFailover  bool                         `yaml:"smfSetReportFailover,omitempty" valid:"-"`
 	StrictFTEIDAllocation bool                         `yaml:"strictFTEIDAllocation" valid:"optional"`
 	Addr                  string                       `yaml:"addr"           valid:"required,host"`
 	NodeID                string                       `yaml:"nodeID"         valid:"required,host"`

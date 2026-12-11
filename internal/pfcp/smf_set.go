@@ -14,90 +14,42 @@ import (
 	logger_util "github.com/free5gc/util/logger"
 )
 
-// TS 29.244 Table 8.2.58-1 puts MPAS in bit 6 of the first CP feature octet.
-const cpFeatureMPAS uint8 = 1 << 5
-
-// TS 29.244 5.22.3 (1): peers establish separate associations by Node ID
-// and identify membership through the common SMF Set ID.
+// A shared association belongs to one SMF Set Node ID at its configured VIP.
 func (n *LocalNode) smfSetMembership(req *message.AssociationSetupRequest, nodeID string, addr net.Addr) (string, uint8, uint16) {
-	if len(n.smfSets) == 0 {
-		return "", ie.CauseRequestAccepted, 0
-	}
 	peer, ok := addr.(*net.UDPAddr)
-	for _, members := range n.smfSets {
-		if ip, exists := members[nodeID]; exists && (!ok || peer == nil || !net.ParseIP(ip).Equal(peer.IP)) {
-			return "", ie.CauseRequestRejected, 0
-		}
-	}
-
 	setID := strings.ToLower(nodeID)
 	vip, shared := n.smfSets[setID][setID]
-	if req.CPFunctionFeatures == nil {
-		if shared {
-			return "", ie.CauseConditionalIEMissing, ie.CPFunctionFeatures
+	if !shared {
+		// A peer using a reserved VIP must use the matching Set Node ID.
+		if ok && peer != nil {
+			for set, members := range n.smfSets {
+				if net.ParseIP(members[set]).Equal(peer.IP) {
+					return "", ie.CauseRequestRejected, 0
+				}
+			}
+		}
+		if req.CPFunctionFeatures != nil && req.CPFunctionFeatures.HasSSET() {
+			return "", ie.CauseRequestRejected, 0
 		}
 		return "", ie.CauseRequestAccepted, 0
+	}
+	if req.CPFunctionFeatures == nil {
+		return "", ie.CauseConditionalIEMissing, ie.CPFunctionFeatures
 	}
 	features, err := req.CPFunctionFeatures.CPFunctionFeatures()
 	if err != nil {
 		return "", ie.CauseMandatoryIEIncorrect, ie.CPFunctionFeatures
 	}
-	// With one shared endpoint, authorize the Set FQDN itself at its configured
-	// VIP. The address check above applies to this entry as to any other peer.
-	if shared {
-		if nodeID != setID || !ok || peer == nil || !net.ParseIP(vip).Equal(peer.IP) ||
-			!req.CPFunctionFeatures.HasSSET() {
-			return "", ie.CauseRequestRejected, 0
-		}
-		if features[0]&cpFeatureMPAS != 0 || req.SMFSetID != nil || len(req.AlternativeSMFIPAddress) != 0 {
-			return "", ie.CauseRequestRejected, 0
-		}
-		if len(n.ueIPv4Pools) == 0 {
-			return "", ie.CauseServiceNotSupported, 0
-		}
-		return setID, ie.CauseRequestAccepted, 0
-	}
-	if features[0]&cpFeatureMPAS == 0 {
-		return "", ie.CauseRequestAccepted, 0
-	}
-	if req.SMFSetID == nil {
-		return "", ie.CauseConditionalIEMissing, ie.SMFSetID
-	}
-	set, ok := decodeSMFSetID(req.SMFSetID.Payload)
-	if !ok {
-		return "", ie.CauseMandatoryIEIncorrect, ie.SMFSetID
-	}
-	if _, allowed := n.smfSets[set][nodeID]; !allowed {
+	const multipleAssociationsFeature = 1 << 5 // TS 29.244, table 8.2.58-1
+	if nodeID != setID || !ok || peer == nil || !net.ParseIP(vip).Equal(peer.IP) ||
+		!req.CPFunctionFeatures.HasSSET() || features[0]&multipleAssociationsFeature != 0 ||
+		req.SMFSetID != nil || len(req.AlternativeSMFIPAddress) != 0 {
 		return "", ie.CauseRequestRejected, 0
 	}
-	return set, ie.CauseRequestAccepted, 0
-}
-
-// TS 29.244 8.2.131 encodes DNS labels after a spare octet, without a root label.
-func decodeSMFSetID(payload []byte) (string, bool) {
-	if len(payload) < 3 || len(payload) > 255 {
-		return "", false
+	if len(n.ueIPv4Pools) == 0 {
+		return "", ie.CauseServiceNotSupported, 0
 	}
-	var labels []string
-	for wire := payload[1:]; len(wire) != 0; {
-		length := int(wire[0])
-		if length == 0 || length > 63 || length >= len(wire) {
-			return "", false
-		}
-		label := wire[1 : length+1]
-		for _, char := range label {
-			if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
-				char >= '0' && char <= '9' || char == '-') {
-				return "", false
-			}
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return "", false
-		}
-		labels = append(labels, string(label))
-		wire = wire[length+1:]
-	}
-	return strings.ToLower(strings.Join(labels, ".")), len(labels) > 1
+	return setID, ie.CauseRequestAccepted, 0
 }
 
 type sessionControl struct {
@@ -105,24 +57,6 @@ type sessionControl struct {
 	address     *net.UDPAddr
 	seid        uint64
 	fseid       *ie.IE
-}
-
-func (d *Dispatcher) takeoverAssociation(
-	sess *Session, nodeIDIE *ie.IE, addr net.Addr,
-) (*PFCPAssociation, uint8, uint16) {
-	if sess.association.smfSet == "" || nodeIDIE == nil {
-		return nil, ie.CauseRequestRejected, 0
-	}
-	nodeID, err := nodeIDIE.NodeID()
-	if err != nil || nodeID == "" {
-		return nil, ie.CauseMandatoryIEIncorrect, ie.NodeID
-	}
-	association, ok := d.node.Association(nodeID)
-	// TS 29.244 R17 §5.22.3 item 3: Accept a takeover Modification from an established association in the same SMF Set.
-	if !ok || association.smfSet != sess.association.smfSet || !d.ownsAssociation(association, addr) {
-		return nil, ie.CauseRequestRejected, 0
-	}
-	return association, ie.CauseRequestAccepted, 0
 }
 
 // Resolve the proposed controller without changing the session or datapath.
@@ -133,13 +67,9 @@ func (d *Dispatcher) sessionRequestControl(
 		association: sess.association, address: sess.controlAddress, seid: sess.RemoteID, fseid: sess.controlFSEID,
 	}
 	if !d.ownsSession(sess, addr) {
-		var cause uint8
-		var offending uint16
-		control.association, cause, offending = d.takeoverAssociation(sess, nodeID, addr)
-		if cause != ie.CauseRequestAccepted {
-			return control, cause, offending
-		}
-	} else if nodeID != nil {
+		return control, ie.CauseRequestRejected, 0
+	}
+	if nodeID != nil {
 		id, err := nodeID.NodeID()
 		if err != nil || id == "" {
 			return control, ie.CauseMandatoryIEIncorrect, ie.NodeID
@@ -148,23 +78,30 @@ func (d *Dispatcher) sessionRequestControl(
 			return control, ie.CauseRequestRejected, 0
 		}
 	}
-	if control.association != sess.association || cpFSEID != nil {
+	if cpFSEID != nil {
 		peer := addr.(*net.UDPAddr) // verified by the association ownership check
 		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
-		control.fseid = nil
-		if cpFSEID != nil {
-			var valid bool
-			control.address, control.seid, valid = parseControlFSEID(cpFSEID, peer)
-			if !valid {
-				return control, ie.CauseMandatoryIEIncorrect, ie.FSEID
-			}
-			control.fseid = cpFSEID
+		var valid bool
+		control.address, control.seid, valid = parseControlFSEID(cpFSEID, peer)
+		if !valid {
+			return control, ie.CauseMandatoryIEIncorrect, ie.FSEID
 		}
+		control.fseid = cpFSEID
 		if controlFSEIDInUse(d.node, sess, control.association, control.address, control.seid) {
 			return control, ie.CauseRequestRejected, 0
 		}
 	}
 	return control, ie.CauseRequestAccepted, 0
+}
+
+func controlFSEIDInUse(node *LocalNode, sess *Session, assoc *PFCPAssociation, address *net.UDPAddr, seid uint64) bool {
+	for localSEID := range assoc.sessionIDs {
+		current, err := node.Session(localSEID)
+		if err == nil && current != sess && current.RemoteID == seid && current.matchesControlAddress(address) {
+			return true
+		}
+	}
+	return false
 }
 
 // TS 29.244 5.8.1 and 5.22.3 (4): the CP F-SEID can advertise a different IP.

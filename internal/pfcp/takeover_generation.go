@@ -2,6 +2,7 @@ package pfcp
 
 import (
 	"encoding/binary"
+	"net"
 
 	"github.com/wmnsk/go-pfcp/ie"
 )
@@ -45,17 +46,29 @@ func (d *Dispatcher) requestGeneration(association *PFCPAssociation, fields []*i
 }
 
 // authorizeTakeoverGeneration runs before any datapath change. Equal generations
-// keep the recorded controller; only a higher generation can change it.
+// keep the recorded controller; only a higher generation can change it, and only
+// with a CP F-SEID. Members behind a shared N4 VIP have the same Node ID, so a
+// takeover from them carries the CP F-SEID alone; sessionRequestControl has
+// already checked that the sender belongs to the session's SMF Set.
 func (d *Dispatcher) authorizeTakeoverGeneration(
-	sess *Session, fields []*ie.IE, hasTakeoverControl bool, control sessionControl,
+	sess *Session, fields []*ie.IE, hasTakeoverControl bool, control sessionControl, from net.Addr,
 ) (uint64, bool) {
 	enterprise := d.node.takeoverEnterpriseID
 	if enterprise == 0 || sess.association.smfSet == "" {
 		return 0, true
 	}
 	generation, valid := d.requestGeneration(sess.association, fields)
-	if !valid || generation < sess.ownershipGeneration {
+	reject := func(reason string) (uint64, bool) {
+		sess.log.Warnf("Generation check rejected PFCP request: %s: UP SEID %#x, CP SEID %#x, "+
+			"request generation %d, current generation %d, source %v",
+			reason, sess.LocalID, sess.RemoteID, generation, sess.ownershipGeneration, from)
 		return 0, false
+	}
+	if !valid {
+		return reject("malformed generation IE")
+	}
+	if generation < sess.ownershipGeneration {
+		return reject("stale or missing generation")
 	}
 	if generation == 0 {
 		return 0, true // Backward compatibility ends at the first accepted generation.
@@ -63,9 +76,15 @@ func (d *Dispatcher) authorizeTakeoverGeneration(
 	sameControl := sess.ownershipGenerationControlVersion == sess.controlVersion &&
 		control.association == sess.association && control.seid == sess.RemoteID &&
 		control.address != nil && sess.matchesControlAddress(control.address)
-	if (generation > sess.ownershipGeneration && !hasTakeoverControl) ||
-		(generation == sess.ownershipGeneration && !sameControl) {
-		return 0, false
+	if generation > sess.ownershipGeneration && !hasTakeoverControl {
+		return reject("higher generation without CP F-SEID")
+	}
+	if generation == sess.ownershipGeneration && !sameControl {
+		return reject("current generation from a different controller")
+	}
+	if generation > sess.ownershipGeneration {
+		sess.log.Infof("Takeover generation accepted: UP SEID %#x, CP SEID %#x, generation %d -> %d, source %v",
+			sess.LocalID, sess.RemoteID, sess.ownershipGeneration, generation, from)
 	}
 	return generation, true
 }

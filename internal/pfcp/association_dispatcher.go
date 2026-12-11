@@ -65,8 +65,6 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	// received in the request.
 	association := d.node.EstablishAssociation(peerNodeID, addr)
 	association.smfSet = set
-	// TS 29.244 R17 §5.22.3 item 1: Association Setup can advertise alternative PFCP entities of the same SMF.
-	association.updateReportAlternatives(req.AlternativeSMFIPAddress)
 
 	ies := []*ie.IE{
 		newIeNodeID(d.node.NodeID),
@@ -124,8 +122,6 @@ func (d *Dispatcher) handleAssociationUpdateRequest(
 		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted, d.upFunctionFeatures(true))
 		return
 	}
-	// TS 29.244 R17 §5.22.3 item 1: Association Update can refresh the advertised alternative PFCP addresses.
-	node.updateReportAlternatives(req.AlternativeSMFIPAddress)
 	d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted)
 }
 
