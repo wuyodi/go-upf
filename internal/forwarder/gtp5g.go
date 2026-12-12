@@ -1426,10 +1426,10 @@ func (g *Gtp5g) BuildCreateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 			if measurePeriod <= 0 {
 				return nil, errors.New("invalid measurement period")
 			}
-			// TODO: convert time.Duration -> ?
+			// The kernel period is seconds; the userspace ticker retains the duration.
 			attrs = append(attrs, nl.Attr{
 				Type:  gtp5gnl.URR_MEASUREMENT_PERIOD,
-				Value: nl.AttrU32(measurePeriod),
+				Value: nl.AttrU32(measurePeriod / time.Second),
 			})
 		case ie.MeasurementInformation:
 			measureInfoIE = i
@@ -1530,7 +1530,7 @@ func (g *Gtp5g) BuildUpdateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 			}
 			attrs = append(attrs, nl.Attr{
 				Type:  gtp5gnl.URR_MEASUREMENT_PERIOD,
-				Value: nl.AttrU32(v),
+				Value: nl.AttrU32(v / time.Second),
 			})
 		case ie.MeasurementInformation:
 			measureInfoIE = i
