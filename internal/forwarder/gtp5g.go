@@ -1375,6 +1375,18 @@ func (g *Gtp5g) BuildRemoveQERPlan(lSeid uint64, req *ie.IE) (*QERPlan, error) {
 	}, nil
 }
 
+func appendCounterPeriod(attrs []nl.Attr, period time.Duration, trigger report.ReportingTrigger) []nl.Attr {
+	// gtp5g v0.9.5 resets the previous bucket on a threshold report. Use one
+	// bucket for immediate triggers while the UPF timer still handles PERIO.
+	seconds := uint32(period / time.Second)
+	if trigger.VOLTH() || trigger.VOLQU() {
+		seconds = 0
+	} else if period == 0 {
+		return attrs
+	}
+	return append(attrs, nl.Attr{Type: gtp5gnl.URR_MEASUREMENT_PERIOD, Value: nl.AttrU32(seconds)})
+}
+
 func (g *Gtp5g) BuildCreateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 	var urrid uint32
 	var measureMethod uint8
@@ -1426,11 +1438,6 @@ func (g *Gtp5g) BuildCreateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 			if measurePeriod <= 0 {
 				return nil, errors.New("invalid measurement period")
 			}
-			// The kernel period is seconds; the userspace ticker retains the duration.
-			attrs = append(attrs, nl.Attr{
-				Type:  gtp5gnl.URR_MEASUREMENT_PERIOD,
-				Value: nl.AttrU32(measurePeriod / time.Second),
-			})
 		case ie.MeasurementInformation:
 			measureInfoIE = i
 			v, err := i.MeasurementInformation()
@@ -1462,6 +1469,7 @@ func (g *Gtp5g) BuildCreateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 		}
 	}
 
+	attrs = appendCounterPeriod(attrs, measurePeriod, rptTrig)
 	if rptTrig.PERIO() && measurePeriod <= 0 {
 		return nil, errors.New("invalid measurement period for PERIO trigger")
 	}
@@ -1481,6 +1489,8 @@ func (g *Gtp5g) BuildCreateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 
 // BuildUpdateURRPlan parses and validates UpdateURR IE without executing
 func (g *Gtp5g) BuildUpdateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
+	var rptTrig report.ReportingTrigger
+	var measurePeriod time.Duration
 	var urrid uint64
 	var measureMethod uint8
 	var measureInfoIE *ie.IE
@@ -1514,7 +1524,6 @@ func (g *Gtp5g) BuildUpdateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 			if err != nil {
 				return nil, err
 			}
-			var rptTrig report.ReportingTrigger
 			err = rptTrig.Unmarshal(v)
 			if err != nil {
 				return nil, err
@@ -1524,14 +1533,14 @@ func (g *Gtp5g) BuildUpdateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 				Value: nl.AttrU32(rptTrig.Flags),
 			})
 		case ie.MeasurementPeriod:
-			v, err := i.MeasurementPeriod()
+			period, err := i.MeasurementPeriod()
 			if err != nil {
 				return nil, err
 			}
-			attrs = append(attrs, nl.Attr{
-				Type:  gtp5gnl.URR_MEASUREMENT_PERIOD,
-				Value: nl.AttrU32(v / time.Second),
-			})
+			if period <= 0 {
+				return nil, errors.New("invalid measurement period")
+			}
+			measurePeriod = period
 		case ie.MeasurementInformation:
 			measureInfoIE = i
 			v, err := i.MeasurementInformation()
@@ -1564,6 +1573,7 @@ func (g *Gtp5g) BuildUpdateURRPlan(lSeid uint64, req *ie.IE) (*URRPlan, error) {
 
 		// TODO: should apply PERIO updateURR and receive final report from old URR
 	}
+	attrs = appendCounterPeriod(attrs, measurePeriod, rptTrig)
 
 	return &URRPlan{
 		Op:            OpUpdate,

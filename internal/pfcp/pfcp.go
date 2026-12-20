@@ -44,6 +44,7 @@ type TransactionTimeout struct {
 }
 
 type PfcpServer struct {
+	pendingUsage []pendingUsage
 	cfg          *factory.Config
 	listen       string
 	nodeID       string
@@ -112,8 +113,9 @@ func (s *PfcpServer) main(wg *sync.WaitGroup) {
 	go s.receiver(wg)
 
 	for {
+		reports := s.drainUsage()
 		select {
-		case sr := <-s.srCh:
+		case sr := <-reports:
 			s.log.Tracef("receive SessReport from srCh")
 			s.ServeReport(&sr)
 		case rcvPkt := <-s.rcvCh:
@@ -287,7 +289,12 @@ func (s *PfcpServer) sendReqTo(msg message.Message, addr net.Addr) error {
 	s.txSeq++
 	s.txTrans[txtr.id] = txtr
 
-	return txtr.send(msg)
+	err := txtr.send(msg)
+	if err != nil && txtr.timer == nil {
+		// A marshal failure never arms a timer to release the window slot.
+		delete(s.txTrans, txtr.id)
+	}
+	return err
 }
 
 func (s *PfcpServer) sendRspTo(msg message.Message, addr net.Addr) error {

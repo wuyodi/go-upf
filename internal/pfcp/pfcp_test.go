@@ -8,9 +8,11 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/go-upf/internal/forwarder"
 	"github.com/free5gc/go-upf/internal/report"
+	"github.com/free5gc/go-upf/pkg/factory"
 	logger_util "github.com/free5gc/util/logger"
 )
 
@@ -92,6 +94,55 @@ func TestUpdateNodeID(t *testing.T) {
 
 	assert.Nil(t, s.GetRNodes()[origNodeId])
 	assert.NotNil(t, s.GetRNodes()[newNodeId])
+}
+
+func TestUsageReportWindow(t *testing.T) {
+	cfg := &factory.Config{Pfcp: &factory.Pfcp{RetransTimeout: time.Minute}}
+	s := NewPfcpServer(cfg, nil)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+	s.conn = conn
+	defer s.stopTrTimers()
+	addr := conn.LocalAddr()
+	sess := s.lnode.NewSess(101, 1)
+	sess.URRIDs[1] = &URRInfo{}
+	send := func() {
+		require.NoError(t, s.serveUSAReport(addr, sess.LocalID, []report.USAReport{{URRID: 1}}))
+	}
+	send()
+	send()
+	require.Len(t, s.txTrans, 2) // Default: no pacing.
+	cfg.Pfcp.UsageReportWindow = 2
+	send()
+	send()
+	require.Len(t, s.pendingUsage, 2)
+	require.Len(t, s.txTrans, 2)
+	require.Equal(t, uint32(2), s.txSeq)
+	// The next report may start only after a response or terminal timeout.
+	s.txTrans[addr.String()+"-0"].recv(nil)
+	require.NotNil(t, s.drainUsage())
+	require.Len(t, s.pendingUsage, 1)
+	require.Len(t, s.txTrans, 2)
+	require.Equal(t, uint32(3), s.txSeq)
+	// Reusing the local SEID must not redirect the old report.
+	s.lnode.sess[0] = &Sess{LocalID: sess.LocalID, RemoteID: 102}
+	tx := s.txTrans[addr.String()+"-1"]
+	tx.timer.Stop()
+	tx.handleTimeout()
+	s.drainUsage()
+	require.Empty(t, s.pendingUsage)
+	require.Equal(t, uint32(3), s.txSeq)
+	require.Len(t, s.txTrans, 1)
+}
+
+func TestUsageQueueBackpressure(t *testing.T) {
+	s := NewPfcpServer(&factory.Config{Pfcp: &factory.Pfcp{UsageReportWindow: 1}}, nil)
+	s.txTrans["busy"] = &TxTransaction{}
+	s.pendingUsage = make([]pendingUsage, REPORT_CHANNEL_LEN)
+	require.Nil(t, s.drainUsage())
+	s.pendingUsage = s.pendingUsage[:REPORT_CHANNEL_LEN-1]
+	require.NotNil(t, s.drainUsage())
 }
 
 func TestNotifySessReport(t *testing.T) {
