@@ -48,6 +48,31 @@ func testGetUSAReport(lSeidUrridsMap map[uint64][]uint32) (map[uint64][]report.U
 	return sessUsars, nil
 }
 
+func TestStaggerPeriodicReports(t *testing.T) {
+	var wg sync.WaitGroup
+	pg := PERIOGroup{period: 30 * time.Second, urrids: make(map[uint64]map[uint32]struct{})}
+	require.NoError(t, pg.newTicker(&wg, make(chan Event, 1)))
+	defer func() { pg.stopTicker(); wg.Wait() }()
+	require.Equal(t, uint64(30), pg.slots)
+	for seid := uint64(1); seid <= 97; seid++ {
+		pg.urrids[seid] = map[uint32]struct{}{1: {}, 2: {}}
+	}
+	for cycle := 0; cycle < 2; cycle++ {
+		seen := make(map[uint64]bool)
+		for tick := 0; tick < 30; tick++ {
+			batch := pg.nextBatch()
+			require.LessOrEqual(t, len(batch), 4)
+			for seid, ids := range batch {
+				require.False(t, seen[seid])
+				seen[seid] = true
+				require.ElementsMatch(t, []uint32{1, 2}, ids)
+			}
+		}
+		require.Len(t, seen, len(pg.urrids))
+		delete(pg.urrids, 1)
+	}
+}
+
 func TestServer(t *testing.T) {
 	var wg sync.WaitGroup
 	s, err := OpenServer(&wg)

@@ -25,10 +25,11 @@ type Config struct {
 }
 
 type Pfcp struct {
-	Addr           string        `yaml:"addr"           valid:"required,host"`
-	NodeID         string        `yaml:"nodeID"         valid:"required,host"`
-	RetransTimeout time.Duration `yaml:"retransTimeout" valid:"required"`
-	MaxRetrans     uint8         `yaml:"maxRetrans"     valid:"optional"`
+	UsageReportWindow uint16        `yaml:"usageReportWindow" valid:"optional"`
+	Addr              string        `yaml:"addr"           valid:"required,host"`
+	NodeID            string        `yaml:"nodeID"         valid:"required,host"`
+	RetransTimeout    time.Duration `yaml:"retransTimeout" valid:"required"`
+	MaxRetrans        uint8         `yaml:"maxRetrans"     valid:"optional"`
 }
 
 type Gtpu struct {

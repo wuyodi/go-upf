@@ -18,6 +18,37 @@ import (
 	"github.com/free5gc/go-upf/pkg/factory"
 )
 
+func TestURRCounterPeriod(t *testing.T) {
+	g := &Gtp5g{}
+	for _, tc := range []struct {
+		flags   uint32
+		seconds uint32
+	}{
+		{report.RPT_TRIG_PERIO, 30},
+		{report.RPT_TRIG_PERIO | report.RPT_TRIG_VOLTH, 0},
+		{report.RPT_TRIG_PERIO | report.RPT_TRIG_VOLQU, 0},
+	} {
+		trigger := report.ReportingTrigger{Flags: tc.flags}
+		ies := []*ie.IE{ie.NewURRID(1), ie.NewMeasurementPeriod(30 * time.Second), trigger.IE()}
+		create, err := g.BuildCreateURRPlan(1, ie.NewCreateURR(ies...))
+		require.NoError(t, err)
+		require.Equal(t, 30*time.Second, create.MeasurePeriod)
+		require.True(t, create.ReportingTrigger.PERIO())
+		update, err := g.BuildUpdateURRPlan(1, ie.NewUpdateURR(ies...))
+		require.NoError(t, err)
+		for _, plan := range []*URRPlan{create, update} {
+			found := 0
+			for _, attr := range plan.Attrs {
+				if attr.Type == gtp5gnl.URR_MEASUREMENT_PERIOD {
+					found++
+					require.Equal(t, nl.AttrU32(tc.seconds), attr.Value)
+				}
+			}
+			require.Equal(t, 1, found)
+		}
+	}
+}
+
 func Test_convertSlice(t *testing.T) {
 	t.Run("convert slices", func(t *testing.T) {
 		b := convertSlice([][]uint16{{1}, {2, 4}})

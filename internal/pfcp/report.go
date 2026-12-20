@@ -119,6 +119,44 @@ func (s *PfcpServer) serveUSAReport(addr net.Addr, lSeid uint64, usars []report.
 			))
 	}
 
+	if s.usageWindowFull() {
+		s.pendingUsage = append(s.pendingUsage, pendingUsage{sess, addr, req})
+		return nil
+	}
 	err = s.sendReqTo(req, addr)
 	return errors.Wrap(err, "serveUSAReport")
+}
+
+type pendingUsage struct {
+	session *Sess
+	addr    net.Addr
+	req     *message.SessionReportRequest
+}
+
+func (s *PfcpServer) usageWindowFull() bool {
+	limit := int(s.cfg.Pfcp.UsageReportWindow)
+	return limit > 0 && len(s.txTrans) >= limit
+}
+
+// Only the PFCP event loop owns this FIFO. Start retransmission timers on
+// actual send. Always keep receiving responses, control requests and timeouts.
+func (s *PfcpServer) drainUsage() <-chan report.SessReport {
+	for len(s.pendingUsage) > 0 && !s.usageWindowFull() {
+		item := s.pendingUsage[0]
+		s.pendingUsage[0] = pendingUsage{}
+		s.pendingUsage = s.pendingUsage[1:]
+		// An SEID may have been recycled while the report was waiting.
+		current, err := s.lnode.Sess(item.session.LocalID)
+		if err != nil || current != item.session || current.RemoteID != item.req.SEID() {
+			s.log.Warnf("discarding stale usage report for SEID %#x", item.session.LocalID)
+			continue
+		}
+		if err := s.sendReqTo(item.req, item.addr); err != nil {
+			s.log.Errorf("queued usage report: %v", err)
+		}
+	}
+	if len(s.pendingUsage) >= REPORT_CHANNEL_LEN {
+		return nil
+	}
+	return s.srCh
 }

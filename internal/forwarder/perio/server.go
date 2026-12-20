@@ -41,6 +41,8 @@ type Event struct {
 type PERIOGroup struct {
 	urrids map[uint64]map[uint32]struct{}
 	period time.Duration
+	slots  uint64
+	phase  uint64
 	ticker *time.Ticker
 	stopCh chan struct{}
 }
@@ -51,7 +53,13 @@ func (pg *PERIOGroup) newTicker(wg *sync.WaitGroup, evtCh chan Event) error {
 	}
 	logger.PerioLog.Infof("new ticker [%+v]", pg.period)
 
-	pg.ticker = time.NewTicker(pg.period)
+	// Keep one ticker per period. A long period shared by many sessions must
+	// not cause every Session Report transaction to expire in the same burst.
+	pg.slots = 1
+	if pg.period >= 5*time.Second && pg.period%time.Second == 0 {
+		pg.slots = uint64(pg.period / time.Second)
+	}
+	pg.ticker = time.NewTicker(pg.period / time.Duration(pg.slots))
 	pg.stopCh = make(chan struct{})
 
 	wg.Add(1)
@@ -80,6 +88,21 @@ func (pg *PERIOGroup) newTicker(wg *sync.WaitGroup, evtCh chan Event) error {
 	}(pg.ticker, pg.period, evtCh)
 
 	return nil
+}
+
+// nextBatch keeps all URRs for one SEID together, once per complete period.
+func (pg *PERIOGroup) nextBatch() map[uint64][]uint32 {
+	batch := make(map[uint64][]uint32)
+	for seid, ids := range pg.urrids {
+		if seid%pg.slots != pg.phase {
+			continue
+		}
+		for id := range ids {
+			batch[seid] = append(batch[seid], id)
+		}
+	}
+	pg.phase = (pg.phase + 1) % pg.slots
+	return batch
 }
 
 func (pg *PERIOGroup) stopTicker() {
@@ -175,22 +198,17 @@ func (s *Server) Serve(wg *sync.WaitGroup) {
 				}
 			}
 		case TYPE_PERIO_TIMEOUT:
-			var lSeidUrridsMap map[uint64][]uint32
-
 			perioGroup, ok := s.perioList[e.period]
 			if !ok {
 				logger.PerioLog.Warnf("no periodGroup found for period[%v]", e.period)
 				break
 			}
 
-			lSeidUrridsMap = make(map[uint64][]uint32)
-			for lSeid, urrIds := range perioGroup.urrids {
-				for urrId := range urrIds {
-					lSeidUrridsMap[lSeid] = append(lSeidUrridsMap[lSeid], urrId)
-				}
+			batch := perioGroup.nextBatch()
+			if len(batch) == 0 {
+				continue
 			}
-
-			seidUsars, err := s.queryURR(lSeidUrridsMap)
+			seidUsars, err := s.queryURR(batch)
 			if err != nil {
 				logger.PerioLog.Warnf("get Multiple USAReports error: %v", err)
 				break
